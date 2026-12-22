@@ -115,17 +115,29 @@ mod m {
         let conn_str = Opts::from_url(conn_str)
             .chain_err(|| "Error parsing mysql connection string".to_string())?;
         let mut conn = Conn::new(conn_str).chain_err(|| "Connection Error")?;
-        conn.query_drop(&buf)
-            .map_err(|e| format_err!(ErrorKind::Migration, "{}", e))?;
-        Ok(())
+        run_statements(&mut conn, &buf)
     }
 
     pub fn run_migration_str(conn_str: &str, stmt: &str) -> Result<()> {
         let conn_str = Opts::from_url(conn_str)
             .chain_err(|| "Error parsing mysql connection string".to_string())?;
         let mut conn = Conn::new(conn_str).chain_err(|| "Connection Error")?;
-        conn.query_drop(stmt)
+        run_statements(&mut conn, stmt)
+    }
+
+    /// Run every statement in `sql`, failing if any of them does.
+    ///
+    /// `query_drop` only returns an error from the first statement. The driver
+    /// drops an error of a later one along with its unread result, so read them all.
+    fn run_statements(conn: &mut Conn, sql: &str) -> Result<()> {
+        let mut results = conn
+            .query_iter(sql)
             .map_err(|e| format_err!(ErrorKind::Migration, "{}", e))?;
+        while let Some(rows) = results.iter() {
+            for row in rows {
+                row.map_err(|e| format_err!(ErrorKind::Migration, "{}", e))?;
+            }
+        }
         Ok(())
     }
 }
@@ -190,5 +202,25 @@ mod test {
         _try!(remove_migration_tag(&conn_str, "initial"));
         let migs = _try!(select_migrations(&conn_str));
         assert_eq!(0, migs.len(), "Assert all migrations removed");
+
+        // an error in any statement fails the migration
+        let create = "create table statements (n integer primary key);";
+        let insert = "insert into statements values (1);";
+        for sql in &[
+            format!("{} insert into missing values (1);", create),
+            format!("{} {} {}", create, insert, insert),
+            format!("{} {} select n from statements; select nope from statements;", create, insert),
+        ] {
+            assert!(run_migration_str(&conn_str, sql).is_err(), "{}", sql);
+            let path = std::env::temp_dir().join(format!("migrant_lib_{}.sql", std::process::id()));
+            _try!(run_migration_str(&conn_str, "drop table statements;"));
+            std::fs::write(&path, sql).unwrap();
+            let res = run_migration(&conn_str, &path);
+            std::fs::remove_file(&path).unwrap();
+            assert!(res.is_err(), "{}", sql);
+            _try!(run_migration_str(&conn_str, "drop table statements;"));
+        }
+        let all = format!("{} {} select n from statements; drop table statements;", create, insert);
+        _try!(run_migration_str(&conn_str, &all));
     }
 }

@@ -5,6 +5,15 @@
 ### Changed
 ### Removed
 
+## [0.34.1]
+### Changed
+- Allow mysql v23. v22 depends on a yanked crate, so `d-mysql` didn't build without an existing
+  `Cargo.lock`
+### Fixed
+- A mysql migration with several statements fails when any of them does. Only an error in the first one
+  was noticed. After another one the migration was recorded as applied, and the statements that followed
+  it had not run. Compare the schema with the migrations that were applied
+
 ## [0.34.0]
 ### Added
 ### Changed
